@@ -1,6 +1,6 @@
 ---
 name: ci-gate
-description: 'Add a single gate job to GitHub Actions CI that needs every other check job, so the repository ruleset requires only that one status check and jobs can be added or renamed in code. Use when CI has several jobs, when required status checks list many jobs, when a renamed job blocks merges, or when adding jobs to CI.'
+description: 'Add a single gate job to GitHub Actions CI that needs every job that should block merging, so the repository ruleset requires only that one status check and jobs can be added or renamed in code. Use when CI has several jobs, when required status checks list many jobs, when a renamed job blocks merges, when govulncheck blocks unrelated pull requests, or when adding jobs to CI.'
 license: MIT
 argument-hint: 'Optional workflow file to update'
 ---
@@ -25,13 +25,34 @@ When a workflow has more than one job that should block merging, a single `<file
          run: exit 1
    ```
 
-   - `needs` lists every job in the workflow that runs on pull requests and should block merging. Leave out deploy jobs that only run on the default branch.
+   - `needs` lists every job in the workflow that runs on pull requests and should block merging. Leave out deploy jobs that only run on the default branch and advisory jobs (step 3).
    - The `if:` keeps the gate running when a dependency fails. Without it the gate is skipped, and rulesets treat a skipped required check as passing.
    - Skipped dependencies (path filters, conditional jobs) pass. If a job must never be skipped, also check `needs.<job>.result == 'skipped'` for it.
 
-3. Make sure the workflow triggers on every event the ruleset checks: `pull_request`, plus `merge_group` if the repo uses a merge queue.
-4. When adding a job to the workflow later, add it to the gate's `needs` in the same change. If the workflow file is renamed, rename the gate to match and tell the user the required check name changed.
-5. Rerun `gh actions-lock` if the repo has `.github/workflows/actions.lock`.
+3. Keep `govulncheck` out of the gate. It fails when a new advisory is published, not because of the pull request's changes, so gating on it blocks unrelated pull requests. The same goes for other vulnerability scans of existing dependencies, like `npm audit`. If the scan is a step in a gated job such as `lint`, move it to its own job, leave that job out of `needs`, and say why in a comment:
+
+   ```yaml
+   # Advisory only: deliberately not in ci-required, so newly published
+   # advisories do not block unrelated PRs.
+   govulncheck:
+     runs-on: ubuntu-latest
+     permissions:
+       contents: read
+     steps:
+       - uses: actions/checkout@v7.0.1
+         with:
+           persist-credentials: false
+       - uses: actions/setup-go@v7.1.0
+         with:
+           go-version-file: go.mod
+       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+   ```
+
+   Don't add `continue-on-error`; the job should still show as failed so someone bumps the dependency or Go toolchain.
+
+4. Make sure the workflow triggers on every event the ruleset checks: `pull_request`, plus `merge_group` if the repo uses a merge queue.
+5. When adding a job that should block merging later, add it to the gate's `needs` in the same change. If the workflow file is renamed, rename the gate to match and tell the user the required check name changed.
+6. Rerun `gh actions-lock` if the repo has `.github/workflows/actions.lock`.
 
 ## Ruleset
 
@@ -42,5 +63,6 @@ Don't change rulesets yourself. Read the current required checks with `gh api re
 
 ## Verify
 
-- Every job that runs on `pull_request`, except the gate, appears in its workflow's `<file>-required` `needs`.
+- Every job that runs on `pull_request`, except the gate and advisory jobs, appears in its workflow's `<file>-required` `needs`.
+- `govulncheck` runs in its own job, not as a step in a gated job, and no gated job `needs` it.
 - `actionlint` passes on the workflow if it's installed.
